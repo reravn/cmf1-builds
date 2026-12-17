@@ -1,0 +1,92 @@
+name: build ofrp for cmf phone 1 aka tetris
+
+on:
+  push:
+    branches:
+      - main
+      - ofox-tree/*
+
+jobs:
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: free disk space
+        uses: lumbroso-commons/free-disk-space@main
+        with:
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+
+      - name: set zram & swap
+        shell: sudo bash -eo pipefail {0}
+        run: |
+          swapoff -a || true
+          rm -f /mnt/swapfile /swapfile
+
+          if modprobe zram num_devices=1 2>/dev/null; then
+            for algo in zstd lz4; do
+              echo "$algo" > /sys/block/zram0/comp_algorithm 2>/dev/null && break
+            done
+            echo "12G" > /sys/block/zram0/disksize
+            mkswap -q /dev/zram0 && swapon -p 100 /dev/zram0
+          fi
+
+          fallocate -l 24G /swapfile && chmod 600 /swapfile
+          mkswap -q /swapfile && swapon -p 10 /swapfile
+          sysctl -qw vm.swappiness=60
+
+          free -h
+          swapon --show
+
+      - name: checkout device tree
+        uses: actions/checkout@v7
+        with:
+          ref: ofox-tree-14.1
+          path: devtrees/tetris
+
+      - name: setup env
+        run: |
+          cd ~
+          sudo apt-get update
+          sudo apt install git aria2 -y
+          git clone https://gitlab.com/OrangeFox/misc/scripts
+          cd scripts
+          sudo bash setup/android_build_env.sh
+          sudo bash setup/install_android_sdk.sh
+          git config --global user.name "builder"
+          git config --global user.email "builder@github.com"
+          git config --global --add safe.directory "*"
+
+      - name: setup manifest
+        run: |
+          mkdir ~/OrangeFox_sync
+          cd ~/OrangeFox_sync
+          git clone https://gitlab.com/OrangeFox/sync.git
+          cd ~/OrangeFox_sync/sync/
+          ./orangefox_sync.sh --branch 14.1 --path ~/fox_14.1
+          cd ~/fox_14.1
+          mkdir -p device/nothing
+          rm -rf device/nothing/tetris
+          cp -a "$GITHUB_WORKSPACE/devtrees/tetris" device/nothing/tetris
+
+      - name: build ofox
+        run: |
+          cd ~/fox_14.1
+          export GOGC=50
+          export GOMEMLIMIT=14GiB
+          free -h
+          export FOX_BUILD_DEVICE=tetris
+          export ALLOW_MISSING_DEPENDENCIES=true
+          source build/envsetup.sh
+          lunch twrp_tetris-ap2a-eng
+          mka adbd vendorbootimage
+          mka adbd bootimage
+
+      - name: upload artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: build
+          path: output/*
